@@ -41,6 +41,9 @@
 #include "debug.h"
 #include "powermgmt.h"
 #include "storage.h"
+#if defined(SIMULATOR) && SDL_MAJOR_VERSION > 1
+#include "usb_eject.h"
+#endif
 
 #ifdef HAVE_TOUCHSCREEN
 #include "touchscreen.h"
@@ -415,6 +418,99 @@ static void script_push_key(SDL_Keycode key, bool down)
     SDL_PushEvent(&event);
 }
 
+static void script_signal_command(const char *name)
+{
+    struct usb_eject_evidence evidence;
+    const char *action = name;
+    int lun;
+
+    if (!strcmp(name, "data"))
+    {
+        usb_eject_evidence_begin_session(0x1);
+    }
+    else if (!strcmp(name, "charge"))
+    {
+        usb_eject_evidence_set_connection(USB_EJECT_CONNECTION_CHARGE_ONLY);
+    }
+    else if (!strcmp(name, "ambiguous"))
+    {
+        usb_eject_evidence_set_connection(USB_EJECT_CONNECTION_AMBIGUOUS);
+    }
+    else if (!strcmp(name, "none"))
+    {
+        usb_eject_evidence_set_connection(USB_EJECT_CONNECTION_NONE);
+    }
+    else if (!strcmp(name, "reset"))
+    {
+        usb_eject_evidence_invalidate(USB_EJECT_INVALID_RESET);
+    }
+    else if (!strcmp(name, "reconfigure"))
+    {
+        usb_eject_evidence_invalidate(USB_EJECT_INVALID_RECONFIGURED);
+    }
+    else if (!strcmp(name, "flushfail"))
+    {
+        usb_eject_evidence_invalidate(USB_EJECT_INVALID_FLUSH_FAILED);
+    }
+    else if (!strcmp(name, "ejectfail"))
+    {
+        usb_eject_evidence_invalidate(USB_EJECT_INVALID_EJECT_FAILED);
+    }
+    else if (!strcmp(name, "flush"))
+    {
+        usb_eject_evidence_get(&evidence);
+        for (lun = 0; lun < 8; lun++)
+        {
+            if (!(evidence.units_present & (1u << lun)))
+                continue;
+            usb_eject_evidence_note_flush(evidence.session_id, (uint8_t)lun,
+                                          true, (uint32_t)(100 + lun));
+        }
+    }
+    else if (!strcmp(name, "verify"))
+    {
+        usb_eject_evidence_get(&evidence);
+        for (lun = 0; lun < 8; lun++)
+        {
+            if (!(evidence.units_present & (1u << lun)))
+                continue;
+            if (!usb_eject_evidence_note_flush(evidence.session_id,
+                                               (uint8_t)lun, true,
+                                               (uint32_t)(100 + lun)))
+                break;
+            if (!usb_eject_evidence_note_eject(evidence.session_id,
+                                               (uint8_t)lun, true,
+                                               (uint32_t)(200 + lun)))
+                break;
+        }
+    }
+    else if (!strcmp(name, "access"))
+    {
+        int found = 0;
+        usb_eject_evidence_get(&evidence);
+        for (lun = 0; lun < 8; lun++)
+        {
+            if (evidence.units_present & (1u << lun))
+            {
+                usb_eject_evidence_note_access((uint8_t)lun);
+                found = 1;
+            }
+        }
+        if (!found)
+            usb_eject_evidence_note_access(0);
+    }
+    else
+    {
+        action = "unknown";
+    }
+    usb_eject_evidence_get(&evidence);
+    printf("DECKARD sim-signal=%s session=%lu verified=%d invalidation=%d\n",
+           action, (unsigned long)evidence.session_id,
+           evidence.all_units_verified ? 1 : 0,
+           (int)evidence.invalidation);
+    fflush(stdout);
+}
+
 static int script_input_thread(void *data)
 {
     const char *path = (const char *)data;
@@ -479,6 +575,10 @@ static int script_input_thread(void *data)
             else if (!strcmp(mode, "release"))
                 mask |= BUTTON_REL;
             button_queue_post(mask, 1 << 24);
+        }
+        else if (!strcmp(command, "signal"))
+        {
+            script_signal_command(name);
         }
     }
     fclose(script);

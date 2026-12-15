@@ -43,6 +43,10 @@
 #include "misc.h"
 #include "icons.h"
 
+#ifdef HAVE_DECKARD
+#include "deckard/deckard_signal.h"
+#endif
+
 #include "bitmaps/usblogo.h"
 
 #ifdef HAVE_REMOTE_LCD
@@ -147,7 +151,13 @@ static void usb_screen_fix_viewports(struct screen *screen,
         logo_height = BMPHEIGHT_usblogo;
     }
 
+#ifdef HAVE_DECKARD
+    /* Deckard Signal owns the full main LCD surface while USB mode runs. */
+    viewportmanager_theme_enable(screen->screen_type,
+                                 screen->screen_type != SCREEN_MAIN, parent);
+#else
     viewportmanager_theme_enable(screen->screen_type, true, parent);
+#endif
 
     if (logo_width  > parent->width)
         logo_width  = parent->width;
@@ -219,6 +229,14 @@ static void usb_screens_draw(struct usb_screen_vps_t *usb_screen_vps_ar)
         struct usb_screen_vps_t *usb_screen_vps = &usb_screen_vps_ar[i];
         struct viewport *parent = &usb_screen_vps->parent;
         struct viewport *logo = &usb_screen_vps->logo;
+
+#ifdef HAVE_DECKARD
+        if (i == SCREEN_MAIN)
+        {
+            deckard_signal_usb_screen_draw();
+            continue;
+        }
+#endif
 
         last_vp = screen->set_viewport(parent);
         screen->clear_viewport();

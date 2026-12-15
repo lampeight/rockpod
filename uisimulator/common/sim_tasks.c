@@ -28,6 +28,7 @@
 #include "thread.h"
 #include "debug.h"
 #include "usb.h"
+#include "usb_eject.h"
 #include "mv.h"
 #include "ata_idle_notify.h"
 
@@ -177,11 +178,16 @@ void sim_trigger_usb(bool inserted)
     int usbmode = -1;
     if (inserted)
     {
+        /* Simulator-only hook: model an attached host with one exposed
+         * storage unit in data mode so the USB screen exercises the same
+         * session-scoped evidence contract as firmware. */
+        usb_eject_evidence_begin_session(0x1);
         send_event(SYS_EVENT_USB_INSERTED, &usbmode);
         queue_post(&sim_queue, SIM_USB_INSERTED, 0);
     }
     else
     {
+        usb_eject_evidence_set_connection(USB_EJECT_CONNECTION_NONE);
         send_event(SYS_EVENT_USB_EXTRACTED, NULL);
         queue_post(&sim_queue, SIM_USB_EXTRACTED, 0);
         DEBUGF("USB %s.\n", inserted ? "inserted":"removed");
