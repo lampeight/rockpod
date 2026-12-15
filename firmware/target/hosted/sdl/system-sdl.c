@@ -65,6 +65,9 @@ bool            debug_buttons = false;
 
 bool            sim_alarm_wakeup = false;
 const char     *sim_root_dir = SIMULATOR_DEFAULT_ROOT;
+#ifdef SIMULATOR
+const char     *sim_script_path = NULL;
+#endif
 
 static SDL_Thread *evt_thread = NULL;
 
@@ -381,6 +384,17 @@ void sys_handle_argv(int argc, char *argv[])
                     debug_buttons = true;
                     printf("Printing background button clicks.\n");
             }
+#ifdef SIMULATOR
+            else if (!strcmp("--script", argv[x]))
+            {
+                x++;
+                if (x < argc)
+                {
+                    sim_script_path = argv[x];
+                    printf("Input script: %s\n", sim_script_path);
+                }
+            }
+#endif
             else if (!strcmp("--audiodev", argv[x]))
             {
                 x++;
@@ -407,6 +421,9 @@ void sys_handle_argv(int argc, char *argv[])
                 printf("  --root [DIR]\t Set root directory\n");
                 printf("  --mapping \t Output coordinates and radius for mapping backgrounds\n");
                 printf("  --audiodev [NAME] \t Audio device name to use\n");
+#ifdef SIMULATOR
+                printf("  --script [FILE] \t Replay scripted simulator input\n");
+#endif
                 exit(0);
             }
         }

@@ -74,6 +74,9 @@
 #include "plugin.h"
 #include "filetypes.h"
 #include "disk.h"
+#ifdef HAVE_DECKARD
+#include "deckard/deckard.h"
+#endif
 
 struct root_items {
     int (*function)(void* param);
@@ -982,7 +985,22 @@ void root_menu(void)
                  * button to be handled by HOST instead of rockbox */
                 ignore_back_button_stub(true);
 
+#ifdef HAVE_DECKARD
+                {
+                    bool show_original_menu = false;
+
+                    next_screen = deckard_root_screen(&show_original_menu);
+                    if (show_original_menu)
+                    {
+                        next_screen = do_menu(&root_menu_, &selected, NULL, false);
+                        /* Leaving the stock root returns to Deckard Home. */
+                        if (next_screen == GO_TO_PREVIOUS)
+                            next_screen = GO_TO_ROOT;
+                    }
+                }
+#else
                 next_screen = do_menu(&root_menu_, &selected, NULL, false);
+#endif
 
                 ignore_back_button_stub(false);
 

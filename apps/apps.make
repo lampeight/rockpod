@@ -8,6 +8,17 @@
 #
 
 INCLUDES += -I$(APPSDIR) $(patsubst %,-I$(APPSDIR)/%,$(subst :, ,$(APPEXTRA)))
+
+# Deckard integration contract: the Deckard SDK stages src/deckard/* into
+# apps/deckard before configure. When present, compile those sources and
+# enable the explicit root routing hook. Stock builds without staged files
+# are unchanged.
+DECKARD_SRC := $(wildcard $(APPSDIR)/deckard/*.c)
+ifneq (,$(DECKARD_SRC))
+SRC += $(DECKARD_SRC)
+DEFINES += -DHAVE_DECKARD
+endif
+
 SRC += $(call preprocess, $(APPSDIR)/SOURCES)
 
 # apps/features.txt is a file that (is preprocessed and) lists named features

@@ -22,6 +22,7 @@
 #include <math.h>
 #include <stdlib.h>         /* EXIT_SUCCESS */
 #include <stdio.h>
+#include <string.h>
 #include "sim-ui-defines.h"
 #ifdef HAVE_REMOTE_LCD
 #include "lcd-remote.h"
@@ -374,10 +375,132 @@ int sdl_event_filter(void *userdata, SDL_Event * event)
 }
 #endif
 
+#if defined(SIMULATOR) && SDL_MAJOR_VERSION > 1
+/* Simulator-only scripted input replay for deterministic headless checks.
+ * Lines are "<delay_ms> key <name> down|up|tap" or
+ * "<delay_ms> wheel fwd|back [repeat|release]". */
+static int script_key_from_name(const char *name, SDL_Keycode *key)
+{
+    if (!strcmp(name, "up"))
+        *key = SDLK_UP;
+    else if (!strcmp(name, "down"))
+        *key = SDLK_DOWN;
+    else if (!strcmp(name, "left"))
+        *key = SDLK_LEFT;
+    else if (!strcmp(name, "right"))
+        *key = SDLK_RIGHT;
+    else if (!strcmp(name, "select"))
+        *key = SDLK_RETURN;
+    else if (!strcmp(name, "menu"))
+        *key = SDLK_ESCAPE;
+    else if (!strcmp(name, "play"))
+        *key = SDLK_SPACE;
+    else if (!strcmp(name, "usb"))
+        *key = USB_KEY;
+    else if (!strcmp(name, "screendump"))
+        *key = SDLK_F5;
+    else
+        return 0;
+    return 1;
+}
+
+static void script_push_key(SDL_Keycode key, bool down)
+{
+    SDL_Event event;
+
+    memset(&event, 0, sizeof(event));
+    event.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+    event.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+    event.key.keysym.sym = key;
+    SDL_PushEvent(&event);
+}
+
+static int script_input_thread(void *data)
+{
+    const char *path = (const char *)data;
+    FILE *script = fopen(path, "r");
+    char line[160];
+
+    if (!script)
+    {
+        printf("Input script not found: %s\n", path);
+        return 1;
+    }
+    while (fgets(line, sizeof(line), script))
+    {
+        char *p = line;
+        char command[24];
+        char name[24];
+        char mode[16];
+        unsigned int delay = 0;
+        int fields;
+
+        command[0] = '\0';
+        name[0] = '\0';
+        mode[0] = '\0';
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '#' || *p == '\n' || *p == '\r' || *p == '\0')
+            continue;
+        fields = sscanf(p, "%u %23s %23s %15s", &delay, command, name, mode);
+        if (fields < 3)
+            continue;
+        if (delay)
+            SDL_Delay(delay);
+        if (!strcmp(command, "key"))
+        {
+            SDL_Keycode key;
+
+            if (!script_key_from_name(name, &key))
+                continue;
+            if (!strcmp(mode, "down"))
+                script_push_key(key, true);
+            else if (!strcmp(mode, "up"))
+                script_push_key(key, false);
+            else if (!strcmp(mode, "tap"))
+            {
+                script_push_key(key, true);
+                SDL_Delay(60);
+                script_push_key(key, false);
+            }
+        }
+        else if (!strcmp(command, "wheel"))
+        {
+            long mask;
+
+            if (!strcmp(name, "fwd"))
+                mask = BUTTON_SCROLL_FWD;
+            else if (!strcmp(name, "back"))
+                mask = BUTTON_SCROLL_BACK;
+            else
+                continue;
+            if (!strcmp(mode, "repeat"))
+                mask |= BUTTON_REPEAT;
+            else if (!strcmp(mode, "release"))
+                mask |= BUTTON_REL;
+            button_queue_post(mask, 1 << 24);
+        }
+    }
+    fclose(script);
+    return 0;
+}
+#endif
+
 void gui_message_loop(void)
 {
     SDL_Event event;
     bool quit;
+
+#if defined(SIMULATOR) && SDL_MAJOR_VERSION > 1
+    if (sim_script_path)
+    {
+        SDL_Thread *script_thread = SDL_CreateThread(script_input_thread,
+                                                     "deckard-script",
+                                                     (void *)sim_script_path);
+        if (script_thread)
+            SDL_DetachThread(script_thread);
+    }
+#endif
 
     do {
         /* wait for the next event */

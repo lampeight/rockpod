@@ -29,6 +29,10 @@
 
 extern int sdl_app_has_input_focus;
 
+#ifdef SIMULATOR
+extern const char *sim_script_path;
+#endif
+
 #ifdef __APPLE__
 int sdl_event_filter(void *userdata, SDL_Event * event);
 #endif
