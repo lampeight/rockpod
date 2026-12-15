@@ -42,6 +42,7 @@
 #include "logf.h"
 #include "screendump.h"
 #include "powermgmt.h"
+#include "usb_eject.h"
 
 #ifndef BOOTLOADER
 #include "misc.h"
@@ -475,6 +476,17 @@ static void NORETURN_ATTR usb_thread(void)
             }
 #endif
 
+            /* A known charge-only cable keeps ordinary charging feedback;
+             * anything before a verified storage session stays ambiguous. */
+            usb_eject_evidence_set_connection(
+#ifdef HAVE_USB_POWER
+                usb_power_only ? USB_EJECT_CONNECTION_CHARGE_ONLY
+                               : USB_EJECT_CONNECTION_AMBIGUOUS
+#else
+                USB_EJECT_CONNECTION_AMBIGUOUS
+#endif
+            );
+
 #ifndef USB_DETECT_BY_REQUEST
             usb_state = USB_INSERTED;
             usb_set_host_present(true);
@@ -516,6 +528,7 @@ static void NORETURN_ATTR usb_thread(void)
 #endif
 
             usb_state = USB_EXTRACTED;
+            usb_eject_evidence_set_connection(USB_EJECT_CONNECTION_NONE);
 #ifndef BOOTLOADER
             send_event(SYS_EVENT_USB_EXTRACTED, NULL);
 #endif

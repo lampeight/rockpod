@@ -31,6 +31,10 @@
 /* Needed to get at the audio buffer */
 #include "audio.h"
 #include "usb_storage.h"
+#include "usb_eject.h"
+#if (CONFIG_STORAGE & STORAGE_ATA)
+#include "ata.h"
+#endif
 #if CONFIG_RTC
 #include "timefuncs.h"
 #endif
@@ -112,6 +116,7 @@
 #define SCSI_READ_10              0x28
 #define SCSI_WRITE_10             0x2a
 #define SCSI_START_STOP_UNIT      0x1b
+#define SCSI_SYNCHRONIZE_CACHE    0x35
 #define SCSI_REPORT_LUNS          0xa0
 #define SCSI_WRITE_BUFFER         0x3b
 
@@ -381,6 +386,7 @@ static bool check_disk_present(IF_MD_NONVOID(int volume))
 void usb_storage_notify_hotswap(int volume,bool inserted)
 {
     logf("notify %d",inserted);
+    usb_eject_evidence_invalidate(USB_EJECT_INVALID_RECONFIGURED);
     if(inserted && check_disk_present(IF_MD(volume))) {
         ejected[volume] = false;
     }
@@ -429,6 +435,20 @@ int usb_storage_get_config_descriptor(unsigned char *dest,int max_packet_size)
 
     return (dest - orig_dest);
 }
+/* Checked cache flush for the USB eject contract. A skipped or failed
+ * flush must not be reported as successful. */
+static int usb_storage_checked_flush(void)
+{
+#if defined(HAVE_STORAGE_FLUSH)
+    storage_flush();
+    return 0;
+#elif (CONFIG_STORAGE & STORAGE_ATA)
+    return ata_flush();
+#else
+    return -1;
+#endif
+}
+
 #if (CONFIG_CPU == IMX31L || defined(CPU_TCC780X) || \
      CONFIG_CPU == S5L8702 || CONFIG_CPU == S5L8701 || CONFIG_CPU == AS3525v2 || \
      defined(BOOTLOADER) || CONFIG_CPU == DM320) && !defined(CPU_PP502x)
@@ -478,15 +498,20 @@ void usb_storage_init_connection(void)
     usb_drv_recv_nonblocking(EP_OUT, cbw_buffer, MAX_CBW_SIZE);
 
     int i;
+    uint32_t present_mask = 0;
     for(i=0;i<storage_num_drives();i++) {
         locked[i] = false;
         ejected[i] = !check_disk_present(IF_MD(i));
+        if (!ejected[i])
+            present_mask |= 1u << i;
         queue_broadcast(SYS_USB_LUN_LOCKED, (i<<16)+0);
     }
+    usb_eject_evidence_begin_session(present_mask);
 }
 
 void usb_storage_disconnect(void)
 {
+    usb_eject_evidence_invalidate(USB_EJECT_INVALID_RECONFIGURED);
 #ifndef USB_STATIC_ALLOC
     usb_handle = core_free(usb_handle);
 #endif
@@ -715,6 +740,7 @@ bool usb_storage_control_request(struct usb_ctrlrequest* req, void* reqdata, uns
 
         case USB_BULK_RESET_REQUEST:
             logf("ums: bulk reset");
+            usb_eject_evidence_invalidate(USB_EJECT_INVALID_RESET);
             state = WAITING_FOR_COMMAND;
             /* UMS BOT 3.1 says The device shall preserve the value of its bulk
                data toggle bits and endpoint STALL conditions despite
@@ -1015,17 +1041,89 @@ static void handle_scsi(struct command_block_wrapper* cbw)
             if((cbw->command_block[4] & 0xf0) == 0) /*load/eject bit is valid*/
             { /* Process start and eject bits */
                 logf("scsi load/eject");
-                if((cbw->command_block[4] & 0x01) == 0) /* Don't start */
+                if((cbw->command_block[4] & 0x01) != 0) /* start/load */
                 {
-                    if((cbw->command_block[4] & 0x02) != 0) /* eject */
+                    if(ejected[lun])
                     {
-                        logf("scsi eject");
-                        ejected[lun]=true;
+                        ejected[lun]=false;
+                        usb_eject_evidence_invalidate(USB_EJECT_INVALID_LOAD);
                     }
+                    send_csw(UMS_STATUS_GOOD);
+                }
+                else if((cbw->command_block[4] & 0x02) != 0) /* stop/eject */
+                {
+                    uint32_t session = usb_eject_evidence_session();
+                    int flushed = lun_present ? usb_storage_checked_flush() : -1;
+                    logf("scsi eject %d flush %d",lun,flushed);
+                    if(!lun_present || flushed != 0)
+                    {
+                        usb_eject_evidence_note_flush(session, lun, false,
+                                                      cur_cmd.tag);
+                        send_csw(UMS_STATUS_FAIL);
+                        cur_sense_data.sense_key = SENSE_MEDIUM_ERROR;
+                        cur_sense_data.asc = ASC_WRITE_ERROR;
+                        cur_sense_data.ascq = 0;
+                        break;
+                    }
+                    if(!usb_eject_evidence_note_flush(session, lun, true,
+                                                      cur_cmd.tag))
+                    {
+                        send_csw(UMS_STATUS_FAIL);
+                        cur_sense_data.sense_key = SENSE_MEDIUM_ERROR;
+                        cur_sense_data.asc = ASC_WRITE_ERROR;
+                        cur_sense_data.ascq = 0;
+                        break;
+                    }
+                    ejected[lun]=true;
+                    usb_eject_evidence_note_eject(session, lun, true,
+                                                  cur_cmd.tag);
+                    send_csw(UMS_STATUS_GOOD);
+                }
+                else
+                {
+                    send_csw(UMS_STATUS_GOOD);
                 }
             }
-            send_csw(UMS_STATUS_GOOD);
+            else
+            {
+                send_csw(UMS_STATUS_FAIL);
+                cur_sense_data.sense_key = SENSE_ILLEGAL_REQUEST;
+                cur_sense_data.asc = ASC_INVALID_FIELD_IN_CBD;
+                cur_sense_data.ascq = 0;
+            }
             break;
+
+        case SCSI_SYNCHRONIZE_CACHE:
+            logf("scsi synchronize cache %d",lun);
+            if(!lun_present)
+            {
+                usb_eject_evidence_note_flush(usb_eject_evidence_session(),
+                                              lun, false, cur_cmd.tag);
+                send_csw(UMS_STATUS_FAIL);
+                cur_sense_data.sense_key = SENSE_NOT_READY;
+                cur_sense_data.asc = ASC_MEDIUM_NOT_PRESENT;
+                cur_sense_data.ascq = 0;
+                break;
+            }
+            else
+            {
+                uint32_t session = usb_eject_evidence_session();
+                int flushed = usb_storage_checked_flush();
+                usb_eject_evidence_note_flush(session, lun, flushed == 0,
+                                              cur_cmd.tag);
+                if(flushed != 0)
+                {
+                    send_csw(UMS_STATUS_FAIL);
+                    cur_sense_data.sense_key = SENSE_MEDIUM_ERROR;
+                    cur_sense_data.asc = ASC_WRITE_ERROR;
+                    cur_sense_data.ascq = 0;
+                }
+                else
+                {
+                    send_csw(UMS_STATUS_GOOD);
+                }
+                break;
+            }
 
         case SCSI_ALLOW_MEDIUM_REMOVAL:
             logf("scsi allow_medium_removal %d",lun);
@@ -1254,6 +1352,7 @@ static void handle_scsi(struct command_block_wrapper* cbw)
                 cur_sense_data.ascq=0;
                 break;
             }
+            usb_eject_evidence_note_access(lun);
             cur_cmd.data[0] = tb.transfer_buffer;
             cur_cmd.data[1] = &tb.transfer_buffer[WRITE_BUFFER_SIZE];
             cur_cmd.data_select=0;
@@ -1289,6 +1388,7 @@ static void handle_scsi(struct command_block_wrapper* cbw)
                 cur_sense_data.ascq=0;
                 break;
             }
+            usb_eject_evidence_note_access(lun);
             cur_cmd.data[0] = tb.transfer_buffer;
             cur_cmd.data[1] = &tb.transfer_buffer[WRITE_BUFFER_SIZE];
             cur_cmd.data_select=0;

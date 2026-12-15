@@ -1076,48 +1076,66 @@ void ata_spindown(int seconds)
     ata_sleep_timeout = seconds * HZ;
 }
 
-static void ata_flush_cache(void)
+static int ata_flush_cache(void)
 {
     uint8_t cmd;
+    int rc;
 
     logf("ata FLUSH CACHE %ld", current_tick);
 
     if (ceata) {
         memset(ceata_taskfile, 0, 16);
         ceata_taskfile[0xf] = CMD_FLUSH_CACHE_EXT;  /* CE-ATA only supports EXT */
-        ceata_wait_idle();
-        ceata_write_multiple_register(0, ceata_taskfile, 16);
-        ceata_wait_idle();
-    } else {
-        if (!canflush) {
-            return;
-        } else if (ata_lba48 && identify_info[83] & BIT(13)) {
-            cmd = CMD_FLUSH_CACHE_EXT; /* Flag, optional, ATA-6 and up, for use with LBA48 devices. Mandatory for CE-ATA */
-        } else if (identify_info[83] & BIT(12)) {
-            cmd = CMD_FLUSH_CACHE; /* Flag, mandatory, ATA-6 and up */
-        } else if (identify_info[80] >= BIT(5)) {  /* Use >= instead of '&' because bits lower than the latest standard we support don't have to be set */
-            cmd = CMD_FLUSH_CACHE; /* No flag, mandatory, ATA-5  (Optional for ATA-4) */
-        } else {
-            /* If neither command is supported then don't issue it. */
-            canflush = 0;
-            return;
-        }
-
-        ata_wait_for_rdy(1000000);
-        ata_write_cbr(&ATA_PIO_DVR, 0);
-        ata_write_cbr(&ATA_PIO_CSD, cmd);
-        ata_wait_for_rdy(1000000);
+        if (IS_ERR(ceata_wait_idle()))
+            return -1;
+        if (IS_ERR(ceata_write_multiple_register(0, ceata_taskfile, 16)))
+            return -1;
+        if (IS_ERR(ceata_wait_idle()))
+            return -1;
+        return 0;
     }
+
+    if (!canflush) {
+        return -1;
+    } else if (ata_lba48 && identify_info[83] & BIT(13)) {
+        cmd = CMD_FLUSH_CACHE_EXT; /* Flag, optional, ATA-6 and up, for use with LBA48 devices. Mandatory for CE-ATA */
+    } else if (identify_info[83] & BIT(12)) {
+        cmd = CMD_FLUSH_CACHE; /* Flag, mandatory, ATA-6 and up */
+    } else if (identify_info[80] >= BIT(5)) {  /* Use >= instead of '&' because bits lower than the latest standard we support don't have to be set */
+        cmd = CMD_FLUSH_CACHE; /* No flag, mandatory, ATA-5  (Optional for ATA-4) */
+    } else {
+        /* If neither command is supported then don't issue it and
+         * report that the required flush was not verified. */
+        canflush = 0;
+        return -1;
+    }
+
+    rc = ata_wait_for_rdy(1000000);
+    if (IS_ERR(rc))
+        return -1;
+    ata_write_cbr(&ATA_PIO_DVR, 0);
+    ata_write_cbr(&ATA_PIO_CSD, cmd);
+    rc = ata_wait_for_rdy(1000000);
+    if (IS_ERR(rc))
+        return -1;
+    {
+        uint8_t dad = ata_read_cbr(&ATA_PIO_DAD);
+        if (dad & (BIT(0) | BIT(5))) /* ERR or DF */
+            return -1;
+    }
+    return 0;
 }
 
 int ata_flush(void)
 {
-    if (ata_powered) {
-        mutex_lock(&ata_mutex);
-        ata_flush_cache();
-        mutex_unlock(&ata_mutex);
-    }
-    return 0;
+    int rc;
+
+    if (!ata_powered)
+        return -1;
+    mutex_lock(&ata_mutex);
+    rc = ata_flush_cache();
+    mutex_unlock(&ata_mutex);
+    return rc ? -1 : 0;
 }
 
 void ata_sleepnow(void)

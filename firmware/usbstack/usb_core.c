@@ -31,6 +31,7 @@
 #include "usb_drv.h"
 #include "usb_core.h"
 #include "usb_class_driver.h"
+#include "usb_eject.h"
 
 #if defined(USB_ENABLE_STORAGE)
 #include "usb_storage.h"
@@ -1172,6 +1173,7 @@ void usb_core_bus_reset(void)
         return;
     }
     bus_reset_pending = true;
+    usb_eject_evidence_invalidate(USB_EJECT_INVALID_RESET);
     if(usb_config == 0) {
         do_bus_reset();
     } else {

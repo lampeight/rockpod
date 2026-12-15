@@ -32,6 +32,7 @@ target/hosted/debug-hosted.c
 #endif
 system.c
 usb.c
+usbstack/usb_eject.c
 #if defined(ROCKBOX_HAS_LOGF) || defined(ROCKBOX_HAS_LOGDISKF)
 logf.c
 #endif /* ROCKBOX_HAS_LOGF */
