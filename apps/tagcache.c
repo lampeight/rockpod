@@ -265,6 +265,20 @@ char *itoa_buf(char *buf, size_t bufsz, long int i)
 
 /* Status information of the tagcache. */
 static struct tagcache_stat tc_stat;
+/* A derived browse index must also expire on deletes and same-size rebuilds.
+ * Keep this out of the persisted RAM cache header. */
+static volatile unsigned long generation;
+static volatile bool scanning;
+
+unsigned long tagcache_generation(void)
+{
+    return generation;
+}
+
+bool tagcache_is_scanning(void)
+{
+    return scanning;
+}
 
 /* Queue commands. */
 enum tagcache_queue {
@@ -691,6 +705,7 @@ static void remove_files(void)
     logf("%s", __func__);
 
     tc_stat.ready = false;
+    generation++;
     tc_stat.ramcache = false;
     tc_stat.econ = false;
     remove_db_file(TAGCACHE_FILE_MASTER);
@@ -3444,7 +3459,11 @@ static bool commit(void)
 
     /* At first be sure to unload the ramcache! */
 #ifdef HAVE_TC_RAMCACHE
-    tc_stat.ramcache = false;
+    if (tc_stat.ramcache)
+    {
+        tc_stat.ramcache = false;
+        generation++;
+    }
 #endif
 
     /* Beyond here, jump to commit_error to undo locks and restore dircache */
@@ -3605,6 +3624,7 @@ commit_error:
 void tagcache_commit_finalize(void)
 {
     tc_stat.ready = check_all_headers();
+    generation++;
     tc_stat.readyvalid = true;
 }
 
@@ -4103,7 +4123,10 @@ static bool delete_entry(long idx_id)
 #ifdef HAVE_TC_RAMCACHE
     /* At first mark the entry removed from ram cache. */
     if (tc_stat.ramcache)
+    {
         tcramcache.hdr->indices[idx_id].flag |= FLAG_DELETED;
+        generation++;
+    }
 #endif
 
     if ( (masterfd = open_master_fd(&myhdr, true) ) < 0)
@@ -4130,6 +4153,7 @@ static bool delete_entry(long idx_id)
         goto cleanup;
     }
 
+    generation++;
     /* Now check which tags are no longer in use (if any) */
     for (tag = 0; tag < TAG_COUNT; tag++)
         in_use[tag] = 0;
@@ -5221,7 +5245,9 @@ void tagcache_build(void)
     int res = split_string(str, ':', vect, MAX_STATIC_ROOTS);
     vect[res] = NULL;
 
+    scanning = true;
     do_tagcache_build((const char**)vect);
+    scanning = false;
 }
 #endif /* __PCTOOL__ */
 
@@ -5235,6 +5261,7 @@ static void load_ramcache(void)
 
     /* At first we should load the cache (if exists). */
     tc_stat.ramcache = load_tagcache();
+    generation++;
 
     if (!tc_stat.ramcache)
     {
@@ -5253,6 +5280,7 @@ static void load_ramcache(void)
 void tagcache_unload_ramcache(void)
 {
     tc_stat.ramcache = false;
+    generation++;
     /* Just to make sure there is no statefile present. */
     // remove_db_file(TAGCACHE_STATEFILE);
 }

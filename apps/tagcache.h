@@ -209,6 +209,9 @@ void tagcache_init(void) INIT_ATTR;
 bool tagcache_is_initialized(void);
 bool tagcache_is_fully_initialized(void);
 bool tagcache_is_usable(void);
+bool tagcache_is_scanning(void);
+/* In-memory only. Compare for equality across a foreground browse session. */
+unsigned long tagcache_generation(void);
 void tagcache_start_scan(void);
 void tagcache_stop_scan(void);
 bool tagcache_update(void);
