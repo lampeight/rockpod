@@ -1367,9 +1367,9 @@ int bookmark_autoload_track(char *folder, char *filename)
 
     char file[MAX_PATH];
     struct resume_info resume;
-    bool recent_only = global_settings.autocreatebookmark == BOOKMARK_RECENT_ONLY_YES ||
-                       global_settings.autocreatebookmark == BOOKMARK_RECENT_ONLY_ASK;
-    bool found = recent_only && global_settings.usemrb &&
+    /* Recent-only saves can outlive the autocreate setting. With MRB
+     * enabled every save goes there, including directory saves. */
+    bool found = global_settings.usemrb &&
                  track_bookmark(RECENT_BOOKMARK_FILE, folder, filename, &resume);
     if (!found && generate_bookmark_file_name(file, sizeof(file), folder, -1))
         found = track_bookmark(file, folder, filename, &resume);

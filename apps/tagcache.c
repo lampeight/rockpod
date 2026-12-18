@@ -269,6 +269,7 @@ static struct tagcache_stat tc_stat;
  * Keep this out of the persisted RAM cache header. */
 static volatile unsigned long generation;
 static volatile bool scanning;
+static volatile int read_lock;
 
 unsigned long tagcache_generation(void)
 {
@@ -277,7 +278,7 @@ unsigned long tagcache_generation(void)
 
 bool tagcache_is_scanning(void)
 {
-    return scanning;
+    return scanning || read_lock;
 }
 
 /* Queue commands. */
@@ -428,7 +429,6 @@ static int processed_dir_count;
 
 /* Thread safe locking */
 static volatile int write_lock;
-static volatile int read_lock;
 
 static bool delete_entry(long idx_id);
 
@@ -1804,13 +1804,23 @@ static bool build_lookup_list(struct tagcache_search *tcs)
 
 bool tagcache_search(struct tagcache_search *tcs, int tag)
 {
+    while (read_lock)
+        sleep(1);
+
+    return tagcache_search_try(tcs, tag);
+}
+
+/* Foreground browsers must be able to return to the event loop while a
+ * commit owns the database, even before commit_step becomes nonzero. */
+bool tagcache_search_try(struct tagcache_search *tcs, int tag)
+{
     /* NOTE: call tagcache_search_finish(&tcs) when finished or BAD things may happen (TM) */
     struct tagcache_header tag_hdr;
     struct master_header   master_hdr;
     int i;
 
-    while (read_lock)
-        sleep(1);
+    if (read_lock)
+        return false;
 
     memset(tcs, 0, sizeof(struct tagcache_search));
     if (tc_stat.commit_step > 0 || !tc_stat.ready)
@@ -3608,6 +3618,7 @@ commit_error:
 #endif /* HAVE_TC_RAMCACHE */
 
     read_lock--;
+    generation++; /* Retry deferred searches, including on commit failure. */
 
 #ifdef HAVE_DIRCACHE
     /* Resume the dircache, if we stole the buffer. */
