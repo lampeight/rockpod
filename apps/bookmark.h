@@ -40,6 +40,9 @@ bool bookmark_autobookmark(bool prompt_ok);
 bool bookmark_create_menu(void);
 bool bookmark_mrb_load(void);
 int  bookmark_autoload(const char* file);
+#ifdef HAVE_DECKARD
+int bookmark_autoload_track(char *folder, char *filename);
+#endif
 bool bookmark_load(const char* file, bool autoload);
 bool bookmark_exists(void);
 bool bookmark_is_bookmarkable_state(void);

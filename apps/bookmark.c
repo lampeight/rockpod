@@ -1324,6 +1324,72 @@ int bookmark_autoload(const char* file)
     }
 }
 
+#ifdef HAVE_DECKARD
+/* Native files are newest first. A directory bookmark can belong to a
+ * different episode, so compare both the folder and the complete basename. */
+static bool track_bookmark(const char *file, const char *folder,
+                           const char *filename, struct resume_info *resume)
+{
+    int fd = open(file, O_RDONLY);
+    if (fd < 0)
+        return false;
+
+    char line[MAX_BOOKMARK_SIZE];
+    char name[MAX_PATH];
+    size_t len = strlen(folder);
+    bool found = false;
+    while (read_line(fd, line, sizeof(line)) > 0)
+    {
+        name[0] = '\0';
+        if (!parse_bookmark(name, sizeof(name), line, resume, false) ||
+            strcmp(name, filename) || resume->resume_elapsed < 0)
+            continue;
+
+        const char *dir = global_temp_buffer;
+        if (!strncmp(dir, "/<HDD0>/", sizeof("/<HDD0>/") - 1))
+            dir += sizeof("/<HDD0>") - 1;
+        if (!strncmp(dir, folder, len) && !strcmp(dir + len, "/"))
+        {
+            found = true;
+            break;
+        }
+    }
+    close(fd);
+    return found;
+}
+
+/* Keep the selected file and current playback settings. Only the saved
+ * position carries over, even if the directory order has changed. */
+int bookmark_autoload_track(char *folder, char *filename)
+{
+    if (global_settings.autoloadbookmark == BOOKMARK_NO)
+        return BOOKMARK_DONT_RESUME;
+
+    char file[MAX_PATH];
+    struct resume_info resume;
+    bool recent_only = global_settings.autocreatebookmark == BOOKMARK_RECENT_ONLY_YES ||
+                       global_settings.autocreatebookmark == BOOKMARK_RECENT_ONLY_ASK;
+    bool found = recent_only && global_settings.usemrb &&
+                 track_bookmark(RECENT_BOOKMARK_FILE, folder, filename, &resume);
+    if (!found && generate_bookmark_file_name(file, sizeof(file), folder, -1))
+        found = track_bookmark(file, folder, filename, &resume);
+    if (!found)
+        return BOOKMARK_DONT_RESUME;
+
+    if (global_settings.autoloadbookmark == BOOKMARK_ASK)
+    {
+        const char *lines[] = { "Resume from bookmark?", filename };
+        const struct text_message question = { lines, 2 };
+        enum yesno_res answer = gui_syncyesno_run(&question, NULL, NULL);
+        if (answer != YESNO_YES)
+            return answer == YESNO_NO ? BOOKMARK_DONT_RESUME : BOOKMARK_CANCEL;
+    }
+
+    return bookmark_play(folder, 0, resume.resume_elapsed, resume.resume_offset,
+                         0, filename) ? BOOKMARK_DO_RESUME : BOOKMARK_CANCEL;
+}
+#endif
+
 /* ----------------------------------------------------------------------- */
 /* This function loads the bookmark information into the resume memory.    */
 /* This is an interface function.                                          */
