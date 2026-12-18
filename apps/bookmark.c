@@ -1168,7 +1168,14 @@ static bool play_bookmark(const char* bookmark)
 bool bookmark_create_menu(void)
 {
     if (!bookmark_is_bookmarkable_state())
+    {
+#ifdef HAVE_DECKARD
+        /* Explain why Create Bookmark is about to open a filename editor. */
+        if (playlist_dynamic_only() || playlist_modified(NULL))
+            splash(2 * HZ, "Save the playlist first to create a bookmark");
+#endif
         save_playlist_screen(NULL);
+    }
 
     return write_bookmark(BMARK_CREATE_FILE);
 }
