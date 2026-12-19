@@ -5058,7 +5058,11 @@ static bool check_dir(const char *dirname, int add_files)
                 add_search_root(curpath);
             else
 #endif /* SIMULATOR */
-                check_dir(curpath, add_files);
+                if (!check_dir(curpath, add_files))
+                {
+                    str_setlen(curpath, len);
+                    break;
+                }
         }
         else if (add_files)
         {
@@ -5206,12 +5210,7 @@ bool do_tagcache_build(const char *path[])
         strmemccpy(curpath, this->path, sizeof(curpath));
 
         if (ret)
-        {
-            if (dir_exists(this->path))
-                ret = check_dir(this->path, true);
-            else
-                logf("Dir not found %s", this->path);
-        }
+            ret = check_dir(this->path, true);
     }
     free_search_roots(&roots_ll[0]);
 
@@ -5266,14 +5265,35 @@ bool do_tagcache_build(const char *path[])
 }
 
 #ifndef __PCTOOL__
-static bool tagcache_build(void)
+static const char *auto_scan_root;
+
+void tagcache_set_auto_scan_root(const char *root)
+{
+    auto_scan_root = root;
+}
+
+static bool tagcache_build(bool rebuild, const char *root)
 {
     char *vect[MAX_STATIC_ROOTS + 1]; /* +1 to ensure NULL sentinel */
     char str[sizeof(global_settings.tagcache_scan_paths)];
-    strmemccpy(str, global_settings.tagcache_scan_paths, sizeof(str));
+    strmemccpy(str, root ? root : (const char *)global_settings.tagcache_scan_paths, sizeof(str));
 
     int res = split_string(str, ':', vect, MAX_STATIC_ROOTS);
     vect[res] = NULL;
+
+    /* Validate the entire requested scope before discarding a usable index. */
+    if (!res)
+        return false;
+    for (int i = 0; i < res; i++)
+        if (!dir_exists(vect[i]))
+            return false;
+
+    if (rebuild)
+    {
+        remove_files();
+        remove_db_file(TAGCACHE_FILE_TEMP);
+    }
+
 
     scanning = true;
     bool ok = do_tagcache_build((const char**)vect);
@@ -5336,6 +5356,7 @@ static bool NO_INLINE db_file_exists(const char* filename)
  * filesystem lock, even while the worker is waiting for directory cache. */
 static struct mutex activity_lock;
 static struct tagcache_activity activity;
+static bool usb_connected;
 
 struct tagcache_activity tagcache_activity(void)
 {
@@ -5350,18 +5371,22 @@ struct tagcache_activity tagcache_activity(void)
     return result;
 }
 
-static bool reserve_scan(bool rebuild)
+static bool reserve_scan(bool rebuild, bool post)
 {
     mutex_lock(&activity_lock);
-    bool accept = !activity.busy && tc_stat.initialized && tc_stat.readyvalid &&
+    bool accept = !usb_connected && !activity.busy && tc_stat.initialized && tc_stat.readyvalid &&
                   !tc_stat.commit_delayed && (rebuild || tc_stat.ready);
     if (accept)
     {
         processed_dir_count = 0;
         activity = (struct tagcache_activity){
             .busy = true, .started = current_tick, .rebuilding = rebuild,
-            .completed = activity.completed
+            .attempts_finished = activity.attempts_finished,
+            .has_success = activity.has_success,
+            .last_success_tick = activity.last_success_tick
         };
+        if (post)
+            queue_post(&tagcache_queue, rebuild ? Q_REBUILD : Q_UPDATE, 0);
     }
     mutex_unlock(&activity_lock);
     return accept;
@@ -5374,23 +5399,23 @@ static void finish_scan(bool ok)
     activity.processed = processed_dir_count;
     activity.failed = !ok || !tc_stat.ready || tc_stat.commit_delayed;
     activity.busy = activity.checking = false;
-    activity.completed++;
+    activity.attempts_finished++;
+    if (!activity.failed)
+    {
+        activity.has_success = true;
+        activity.last_success_tick = current_tick;
+    }
     mutex_unlock(&activity_lock);
 }
 
-static void run_scan(bool rebuild)
+static void run_scan(bool rebuild, const char *root)
 {
     if (check_event_queue())
     {
         finish_scan(false);
         return;
     }
-    if (rebuild)
-    {
-        remove_files();
-        remove_db_file(TAGCACHE_FILE_TEMP);
-    }
-    bool ok = tagcache_build();
+    bool ok = tagcache_build(rebuild, root);
     if (ok && tc_stat.ready && !tc_stat.commit_delayed)
     {
 #ifdef HAVE_TC_RAMCACHE
@@ -5483,7 +5508,7 @@ static void tagcache_thread(void)
 
             case Q_REBUILD:
             case Q_UPDATE:
-                run_scan(ev.id == Q_REBUILD);
+                run_scan(ev.id == Q_REBUILD, NULL);
                 check_done = true;
                 break;
 
@@ -5494,8 +5519,8 @@ static void tagcache_thread(void)
                 if (check_done || !tc_stat.ready)
                     break;
 
-                if (global_settings.tagcache_autoupdate && reserve_scan(false))
-                    run_scan(false);
+                if (global_settings.tagcache_autoupdate && reserve_scan(false, false))
+                    run_scan(false, auto_scan_root);
 #ifdef HAVE_TC_RAMCACHE
                 else if (!tc_stat.ramcache && global_settings.tagcache_ram)
                 {
@@ -5518,9 +5543,19 @@ static void tagcache_thread(void)
                 break ;
 
             case SYS_USB_CONNECTED:
-                logf("USB: TagCache");
+                /* The disconnect wait consumes pending scan messages. Block
+                 * new reservations until it returns and release any queued one. */
+                mutex_lock(&activity_lock);
+                usb_connected = true;
+                bool pending = activity.busy;
+                mutex_unlock(&activity_lock);
+                if (pending)
+                    finish_scan(false);
                 usb_acknowledge(SYS_USB_CONNECTED_ACK, ev.data);
                 usb_wait_for_disconnect(&tagcache_queue);
+                mutex_lock(&activity_lock);
+                usb_connected = false;
+                mutex_unlock(&activity_lock);
                 break ;
         }
     }
@@ -5599,29 +5634,20 @@ void tagcache_start_scan(void)
     queue_post(&tagcache_queue, Q_START_SCAN, 0);
 }
 
-static bool request_scan(bool rebuild)
+bool tagcache_request_scan(bool rebuild)
 {
-    if (!reserve_scan(rebuild))
-        return false;
-    queue_post(&tagcache_queue, rebuild ? Q_REBUILD : Q_UPDATE, 0);
-    return true;
-}
-
-bool tagcache_request_music(bool rebuild)
-{
-    return !strcmp(global_settings.tagcache_scan_paths, "/Music") &&
-           request_scan(rebuild);
+    return reserve_scan(rebuild, true);
 }
 
 bool tagcache_update(void)
 {
-    request_scan(false);
+    tagcache_request_scan(false);
     return false;
 }
 
 bool tagcache_rebuild(void)
 {
-    request_scan(true);
+    tagcache_request_scan(true);
     return false;
 }
 

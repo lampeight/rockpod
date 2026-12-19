@@ -65,6 +65,9 @@
 #include "dircache.h"
 #ifdef HAVE_TAGCACHE
 #include "tagcache.h"
+#ifdef HAVE_DECKARD
+#include "deckard/deckard.h"
+#endif
 #include "tagtree.h"
 #endif
 #include "lang.h"
@@ -335,6 +338,9 @@ static void init_tagcache(void)
     bool clear = false;
 #if 0
     long talked_tick = 0;
+#endif
+#ifdef HAVE_DECKARD
+    tagcache_set_auto_scan_root(DECKARD_MUSIC_ROOT);
 #endif
     tagcache_init();
 

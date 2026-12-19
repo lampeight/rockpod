@@ -215,12 +215,15 @@ bool tagcache_is_scanning(void);
  * Times are ticks since boot and durations in ticks, respectively. */
 struct tagcache_activity {
     bool busy, failed, rebuilding, checking;
-    unsigned long completed;
+    unsigned long attempts_finished, last_success_tick;
+    bool has_success;
     long started, elapsed;
     int processed;
 };
 struct tagcache_activity tagcache_activity(void);
-bool tagcache_request_music(bool rebuild);
+/* Supply a static path before init. NULL uses the configured scan paths. */
+void tagcache_set_auto_scan_root(const char *root);
+bool tagcache_request_scan(bool rebuild);
 /* In-memory only. Compare for equality across a foreground browse session. */
 unsigned long tagcache_generation(void);
 void tagcache_start_scan(void);
