@@ -3600,7 +3600,7 @@ static bool commit(void)
          * new entries. A 0-entry commit must not re-trigger a scan,
          * otherwise the cycle load_ramcache -> build -> commit(0) ->
          * start_scan -> load_ramcache -> ... repeats forever. */
-        if (tc_stat.ramcache_allocated > 0 && tch.entry_count > 0)
+        if (!scanning && tc_stat.ramcache_allocated > 0 && tch.entry_count > 0)
             tagcache_start_scan();
 #endif /* HAVE_TC_RAMCACHE */
 
@@ -5232,12 +5232,15 @@ bool do_tagcache_build(const char *path[])
     if (!ret)
     {
         logf("Aborted.");
+        /* An interrupted walk is incomplete. Never commit that prefix. */
+        remove_db_file(TAGCACHE_FILE_TEMP);
         cpu_boost(false);
         return false;
     }
 
-    /* Commit changes to the database. */
-#ifdef __PCTOOL__
+    /* The simulator has no dircache to release in commit(). Use the same
+     * audio-reserving scratch allocation as the native background worker. */
+#if defined(__PCTOOL__) || (defined(SIMULATOR) && !defined(HAVE_DIRCACHE))
     allocate_tempbuf();
 #endif
     ret = commit();
@@ -5245,7 +5248,7 @@ bool do_tagcache_build(const char *path[])
     {
         logf("tagcache built!");
     }
-#ifdef __PCTOOL__
+#if defined(__PCTOOL__) || (defined(SIMULATOR) && !defined(HAVE_DIRCACHE))
     free_tempbuf();
 #endif
 
@@ -5299,6 +5302,7 @@ static void load_ramcache(void)
         tcramcache.hdr = NULL;
         int handle = tcramcache.handle;
         tcramcache.handle = 0;
+        tc_stat.ramcache_allocated = 0;
         core_free(handle);
     }
 
@@ -5376,6 +5380,11 @@ static void finish_scan(bool ok)
 
 static void run_scan(bool rebuild)
 {
+    if (check_event_queue())
+    {
+        finish_scan(false);
+        return;
+    }
     if (rebuild)
     {
         remove_files();
@@ -5394,7 +5403,12 @@ static void run_scan(bool rebuild)
             activity.checking = true;
             processed_dir_count = 0;
             mutex_unlock(&activity_lock);
+            while (write_lock)
+                sleep(1);
+            read_lock++;
             ok = check_deleted_files();
+            read_lock--;
+            generation++; /* Wake readers deferred during verification. */
         }
     }
     finish_scan(ok);
@@ -5418,9 +5432,14 @@ static void tagcache_thread(void)
                                     &message, NULL, NULL) == YESNO_YES)
 #endif
         {
+            mutex_lock(&activity_lock);
+            activity.busy = true;
+            activity.started = current_tick;
+            mutex_unlock(&activity_lock);
             allocate_tempbuf();
-            commit();
+            bool ok = commit();
             free_tempbuf();
+            finish_scan(ok);
         }
     }
 
