@@ -5096,7 +5096,7 @@ void tagcache_screensync_enable(bool state)
 /* this is called by the database tool to not pull in global_settings */
 static
 #endif
-void do_tagcache_build(const char *path[])
+bool do_tagcache_build(const char *path[])
 {
     struct tagcache_header header;
     bool ret;
@@ -5117,14 +5117,14 @@ void do_tagcache_build(const char *path[])
     {
         logf("skipping, cache already waiting for commit");
         close(cachefd);
-        return ;
+        return false;
     }
 
     cachefd = open_db_fd(TAGCACHE_FILE_TEMP, O_RDWR | O_CREAT | O_TRUNC);
     if (cachefd < 0)
     {
         logf("master file open failed: %s", TAGCACHE_FILE_TEMP);
-        return ;
+        return false;
     }
 
     filenametag_fd = open_tag_fd(&header, tag_filename, false);
@@ -5233,14 +5233,15 @@ void do_tagcache_build(const char *path[])
     {
         logf("Aborted.");
         cpu_boost(false);
-        return ;
+        return false;
     }
 
     /* Commit changes to the database. */
 #ifdef __PCTOOL__
     allocate_tempbuf();
 #endif
-    if (commit())
+    ret = commit();
+    if (ret)
     {
         logf("tagcache built!");
     }
@@ -5258,10 +5259,11 @@ void do_tagcache_build(const char *path[])
 #endif
 
     cpu_boost(false);
+    return ret;
 }
 
 #ifndef __PCTOOL__
-void tagcache_build(void)
+static bool tagcache_build(void)
 {
     char *vect[MAX_STATIC_ROOTS + 1]; /* +1 to ensure NULL sentinel */
     char str[sizeof(global_settings.tagcache_scan_paths)];
@@ -5271,8 +5273,9 @@ void tagcache_build(void)
     vect[res] = NULL;
 
     scanning = true;
-    do_tagcache_build((const char**)vect);
+    bool ok = do_tagcache_build((const char**)vect);
     scanning = false;
+    return ok;
 }
 #endif /* __PCTOOL__ */
 
@@ -5323,6 +5326,78 @@ static bool NO_INLINE db_file_exists(const char* filename)
     snprintf(buf, sizeof(buf), "%s/%s", tc_stat.db_path, filename);
 
     return file_exists(buf);
+}
+
+/* Reserve the worker before posting. The UI can poll without taking a
+ * filesystem lock, even while the worker is waiting for directory cache. */
+static struct mutex activity_lock;
+static struct tagcache_activity activity;
+
+struct tagcache_activity tagcache_activity(void)
+{
+    mutex_lock(&activity_lock);
+    struct tagcache_activity result = activity;
+    if (result.busy)
+    {
+        result.elapsed = (unsigned long)current_tick - result.started;
+        result.processed = processed_dir_count;
+    }
+    mutex_unlock(&activity_lock);
+    return result;
+}
+
+static bool reserve_scan(bool rebuild)
+{
+    mutex_lock(&activity_lock);
+    bool accept = !activity.busy && tc_stat.initialized && tc_stat.readyvalid &&
+                  !tc_stat.commit_delayed && (rebuild || tc_stat.ready);
+    if (accept)
+    {
+        processed_dir_count = 0;
+        activity = (struct tagcache_activity){
+            .busy = true, .started = current_tick, .rebuilding = rebuild,
+            .completed = activity.completed
+        };
+    }
+    mutex_unlock(&activity_lock);
+    return accept;
+}
+
+static void finish_scan(bool ok)
+{
+    mutex_lock(&activity_lock);
+    activity.elapsed = (unsigned long)current_tick - activity.started;
+    activity.processed = processed_dir_count;
+    activity.failed = !ok || !tc_stat.ready || tc_stat.commit_delayed;
+    activity.busy = activity.checking = false;
+    activity.completed++;
+    mutex_unlock(&activity_lock);
+}
+
+static void run_scan(bool rebuild)
+{
+    if (rebuild)
+    {
+        remove_files();
+        remove_db_file(TAGCACHE_FILE_TEMP);
+    }
+    bool ok = tagcache_build();
+    if (ok && tc_stat.ready && !tc_stat.commit_delayed)
+    {
+#ifdef HAVE_TC_RAMCACHE
+        if (global_settings.tagcache_ram && !tc_stat.ramcache)
+            load_ramcache();
+#endif
+        if (!rebuild)
+        {
+            mutex_lock(&activity_lock);
+            activity.checking = true;
+            processed_dir_count = 0;
+            mutex_unlock(&activity_lock);
+            ok = check_deleted_files();
+        }
+    }
+    finish_scan(ok);
 }
 
 static void tagcache_thread(void)
@@ -5388,46 +5463,28 @@ static void tagcache_thread(void)
                 break;
 
             case Q_REBUILD:
-                remove_files();
-                remove_db_file(TAGCACHE_FILE_TEMP);
-                tagcache_build();
-                break;
-
             case Q_UPDATE:
-                tagcache_build();
-#ifdef HAVE_TC_RAMCACHE
-                load_ramcache();
-#endif
-                check_deleted_files();
-                break ;
+                run_scan(ev.id == Q_REBUILD);
+                check_done = true;
+                break;
 
             case Q_START_SCAN:
                 check_done = false;
                 /* fallthrough */
             case SYS_TIMEOUT:
                 if (check_done || !tc_stat.ready)
-                    break ;
+                    break;
 
+                if (global_settings.tagcache_autoupdate && reserve_scan(false))
+                    run_scan(false);
 #ifdef HAVE_TC_RAMCACHE
-                if (!tc_stat.ramcache && global_settings.tagcache_ram)
+                else if (!tc_stat.ramcache && global_settings.tagcache_ram)
                 {
                     load_ramcache();
-                    if (global_settings.tagcache_ram == TAGCACHE_RAM_ON)
-                        check_file_refs(global_settings.tagcache_autoupdate);
-                    if (tc_stat.ramcache && global_settings.tagcache_autoupdate)
-                        tagcache_build();
+                    if (tc_stat.ramcache)
+                        check_file_refs(false);
                 }
-                else
-#endif /* HAVE_RC_RAMCACHE */
-                if (global_settings.tagcache_autoupdate)
-                {
-                    tagcache_build();
-
-                    /* This will be very slow unless dircache is enabled
-                       or target is flash based, but do it anyway for
-                       consistency. */
-                    check_deleted_files();
-                }
+#endif
 
                 logf("tagcache check done");
 
@@ -5523,18 +5580,29 @@ void tagcache_start_scan(void)
     queue_post(&tagcache_queue, Q_START_SCAN, 0);
 }
 
+static bool request_scan(bool rebuild)
+{
+    if (!reserve_scan(rebuild))
+        return false;
+    queue_post(&tagcache_queue, rebuild ? Q_REBUILD : Q_UPDATE, 0);
+    return true;
+}
+
+bool tagcache_request_music(bool rebuild)
+{
+    return !strcmp(global_settings.tagcache_scan_paths, "/Music") &&
+           request_scan(rebuild);
+}
+
 bool tagcache_update(void)
 {
-    if (!tc_stat.ready)
-        return false;
-
-    queue_post(&tagcache_queue, Q_UPDATE, 0);
+    request_scan(false);
     return false;
 }
 
 bool tagcache_rebuild(void)
 {
-    queue_post(&tagcache_queue, Q_REBUILD, 0);
+    request_scan(true);
     return false;
 }
 
@@ -5557,6 +5625,7 @@ void tagcache_init(void)
     strmemccpy(tc_stat.db_path, global_settings.tagcache_db_path,
                sizeof(tc_stat.db_path));
     mutex_init(&command_queue_mutex);
+    mutex_init(&activity_lock);
     queue_init(&tagcache_queue, true);
     create_thread(tagcache_thread, tagcache_stack,
                   sizeof(tagcache_stack), 0, tagcache_thread_name

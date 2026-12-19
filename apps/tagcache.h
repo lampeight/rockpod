@@ -161,7 +161,7 @@ struct tagcache_search {
 void tagcache_reverse_scan(void);
 /* call this directly instead of tagcache_build in order to not pull
  * on global_settings */
-void do_tagcache_build(const char *path[]);
+bool do_tagcache_build(const char *path[]);
 #endif
 
 const char* tagcache_tag_to_str(int tag);
@@ -211,6 +211,16 @@ bool tagcache_is_initialized(void);
 bool tagcache_is_fully_initialized(void);
 bool tagcache_is_usable(void);
 bool tagcache_is_scanning(void);
+/* Snapshot of the native worker. Completion includes failed attempts.
+ * Times are ticks since boot and durations in ticks, respectively. */
+struct tagcache_activity {
+    bool busy, failed, rebuilding, checking;
+    unsigned long completed;
+    long started, elapsed;
+    int processed;
+};
+struct tagcache_activity tagcache_activity(void);
+bool tagcache_request_music(bool rebuild);
 /* In-memory only. Compare for equality across a foreground browse session. */
 unsigned long tagcache_generation(void);
 void tagcache_start_scan(void);
