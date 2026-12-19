@@ -4762,9 +4762,11 @@ static bool check_file_refs(bool auto_update)
     logf("reverse scan...");
 
 #ifdef HAVE_DIRCACHE
-    if (tcramcache.handle > 0)
+    /* Disk-only databases have no RAM filerefs. Still check storage. */
+    bool cached = tc_stat.ramcache && tcramcache.handle > 0;
+    if (cached)
         tcrc_buffer_lock();
-    else
+    else if (!auto_update)
         return false;
     /* Wait for any in-progress dircache build to complete */
     dircache_wait();
@@ -4777,13 +4779,17 @@ static bool check_file_refs(bool auto_update)
 
     if (fd < 0)
     {
+#ifdef HAVE_DIRCACHE
+        if (cached)
+            tcrc_buffer_unlock();
+#endif
         logf(TAGCACHE_FILE_INDEX " open fail", tag_filename);
         return false;
     }
 
     processed_dir_count = 0;
 
-    while (!check_event_queue())
+    while (processed_dir_count < hdr.entry_count && !check_event_queue())
     {
         int res = read_tagfile_entry_and_tag(fd, &tfe, buf, bufsz);
         processed_dir_count++;
@@ -4810,7 +4816,7 @@ static bool check_file_refs(bool auto_update)
 
         int idx_id = tfe.idx_id; /* dircache reference clobbers *tfe */
 #ifdef HAVE_DIRCACHE
-        struct index_entry *idx = &tcramcache.hdr->indices[idx_id];
+        struct index_entry *idx = cached ? &tcramcache.hdr->indices[idx_id] : NULL;
         unsigned int searchflag;
         if (!auto_update)
         {
@@ -4825,38 +4831,46 @@ static bool check_file_refs(bool auto_update)
             searchflag = DCS_STORAGE_PATH;
         }
 
-        int rc_cache = dircache_search(searchflag | DCS_UPDATE_FILEREF,
-                                   &tcrc_dcfrefs[idx_id], buf);
+        int rc_cache = dircache_search(searchflag | (cached ? DCS_UPDATE_FILEREF : 0),
+                                       cached ? &tcrc_dcfrefs[idx_id] : NULL, buf);
 
         if (rc_cache > 0)           /* in cache and we have fileref */
         {
-            idx->flag |= FLAG_DIRCACHE;
+            if (cached)
+                idx->flag |= FLAG_DIRCACHE;
         }
         else if (rc_cache == 0)     /* not in cache but okay */
         {;}
-        else if (auto_update && rc_cache == ENOENT)
+        /* Negative return indicates failure. Only errno distinguishes
+         * a confirmed missing file from a transient storage error. */
+        else if (auto_update && errno == ENOENT)
 #else
         if (!file_exists(buf))
 #endif /* HAVE_DIRCACHE */
         {
             logf("Entry no longer valid.");
             logf("-> %s / %" PRId32, buf, tfe.tag_length);
-            delete_entry(idx_id);
+            if (!delete_entry(idx_id))
+                ret = false;
         }
 
+#ifdef HAVE_DIRCACHE
+        else if (auto_update && rc_cache < 0)
+            ret = false;
+#endif
         do_timed_yield();
     }
 
 wend_finished:
 
 #ifdef HAVE_DIRCACHE
-    if (tcramcache.handle > 0)
+    if (cached)
         tcrc_buffer_unlock();
 #endif
     close(fd);
     logf("done");
 
-    return ret;
+    return ret && processed_dir_count == hdr.entry_count;
 }
 
 static bool check_deleted_files(void)
