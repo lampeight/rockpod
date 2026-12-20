@@ -214,7 +214,7 @@ bool tagcache_is_scanning(void);
 /* Snapshot of the native worker. Completion includes failed attempts.
  * Times are ticks since boot and durations in ticks, respectively. */
 struct tagcache_activity {
-    bool busy, failed, rebuilding, checking;
+    bool busy, failed, rebuilding, checking, host_index;
     unsigned long attempts_finished, last_success_tick;
     bool has_success;
     long started, elapsed;

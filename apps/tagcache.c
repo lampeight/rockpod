@@ -5439,6 +5439,10 @@ static void run_scan(bool rebuild, const char *root)
     finish_scan(ok);
 }
 
+#ifdef HAVE_DECKARD
+#include "deckard/deckard_host_index.h"
+#endif
+
 static void tagcache_thread(void)
 {
     struct queue_event ev;
@@ -5508,18 +5512,44 @@ static void tagcache_thread(void)
 
             case Q_REBUILD:
             case Q_UPDATE:
+#ifdef HAVE_DECKARD
+                deckard_invalidate_host_index();
+#endif
                 run_scan(ev.id == Q_REBUILD, NULL);
                 check_done = true;
                 break;
 
             case Q_START_SCAN:
+#ifdef HAVE_DECKARD
+                /* USB hosts can replace the complete index. tree_flush
+                 * already unloaded the old RAM image. */
+                tagcache_commit_finalize();
+#endif
                 check_done = false;
                 /* fallthrough */
             case SYS_TIMEOUT:
-                if (check_done || !tc_stat.ready)
+                if (check_done)
+                    break;
+                bool synced = false;
+#ifdef HAVE_DECKARD
+                synced = deckard_match_host_index(tc_stat.ready &&
+                    !db_file_exists(TAGCACHE_FILE_TEMP) && !tc_stat.commit_delayed
+                    ? current_tcmh.tch.entry_count : -1);
+                mutex_lock(&activity_lock);
+                if (synced && !activity.busy)
+                    activity = (struct tagcache_activity){
+                        .host_index = true,
+                        .attempts_finished = activity.attempts_finished
+                    };
+                else
+                    activity.host_index = false;
+                mutex_unlock(&activity_lock);
+#endif
+                if (!tc_stat.ready)
                     break;
 
-                if (global_settings.tagcache_autoupdate && reserve_scan(false, false))
+                if (global_settings.tagcache_autoupdate && !synced &&
+                    reserve_scan(false, false))
                     run_scan(false, auto_scan_root);
 #ifdef HAVE_TC_RAMCACHE
                 else if (!tc_stat.ramcache && global_settings.tagcache_ram)
@@ -5551,6 +5581,10 @@ static void tagcache_thread(void)
                 mutex_unlock(&activity_lock);
                 if (pending)
                     finish_scan(false);
+#ifdef HAVE_DECKARD
+                /* Before handing storage to a potentially unmanaged host. */
+                deckard_invalidate_host_index();
+#endif
                 usb_acknowledge(SYS_USB_CONNECTED_ACK, ev.data);
                 usb_wait_for_disconnect(&tagcache_queue);
                 mutex_lock(&activity_lock);
