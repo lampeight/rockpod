@@ -1358,6 +1358,33 @@ static bool track_bookmark(const char *file, const char *folder,
     return found;
 }
 
+/* Supersede a stale position using the same native record format.
+ * Only update stores which already contain this exact recording. */
+static void finish_in_file(const char *file, const char *folder,
+                           const char *filename, bool recent)
+{
+    struct resume_info resume;
+    if (!track_bookmark(file, folder, filename, &resume) ||
+        resume.resume_elapsed == 0)
+        return;
+
+    char line[MAX_BOOKMARK_SIZE];
+    int n = snprintf(line, sizeof(line), ">0;%d;0;%d;0;%d;%d;%s/;%s",
+                     resume.resume_index, resume.resume_seed,
+                     resume.repeat_mode, resume.shuffle, folder, filename);
+    if (n > 0 && (size_t)n < sizeof(line))
+        add_bookmark(file, line, recent);
+}
+
+void bookmark_finish_track(const char *folder, const char *filename)
+{
+    char file[MAX_PATH];
+    if (global_settings.usemrb)
+        finish_in_file(RECENT_BOOKMARK_FILE, folder, filename, true);
+    if (generate_bookmark_file_name(file, sizeof(file), folder, -1))
+        finish_in_file(file, folder, filename, false);
+}
+
 bool bookmark_track_position(const char *folder, const char *filename,
                              unsigned long *elapsed, unsigned long *offset)
 {

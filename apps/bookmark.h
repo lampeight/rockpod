@@ -41,6 +41,7 @@ bool bookmark_create_menu(void);
 bool bookmark_mrb_load(void);
 int  bookmark_autoload(const char* file);
 #ifdef HAVE_DECKARD
+void bookmark_finish_track(const char *folder, const char *filename);
 bool bookmark_track_position(const char *folder, const char *filename,
                              unsigned long *elapsed, unsigned long *offset);
 int bookmark_autoload_track(char *folder, char *filename);
