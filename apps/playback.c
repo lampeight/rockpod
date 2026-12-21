@@ -21,6 +21,9 @@
  *
  ****************************************************************************/
 #include "config.h"
+#ifdef HAVE_DECKARD
+#include "deckard/deckard_watch.h"
+#endif
 #include "system.h"
 #include "version.h"
 #include "kernel.h"
@@ -2153,6 +2156,9 @@ static int audio_load_track(void)
                 break;
         }
         logf("Open failed %s", path);
+#ifdef HAVE_DECKARD
+        deckard_playback_error(playlist_peek_offset == 0);
+#endif
 
         /* only skip if failed track has a successor in playlist */
         if (!playlist_peek(playlist_peek_offset + 1, NULL, 0))
@@ -2433,6 +2439,9 @@ audio_finish_load_track_exit:
 
     if (trackstat < LOAD_TRACK_OK)
     {
+#ifdef HAVE_DECKARD
+        deckard_playback_error(playlist_peek_offset == 0);
+#endif
         playlist_skip_entry(NULL, playlist_peek_offset);
         track_list_free_info(infop);
 
@@ -3560,6 +3569,10 @@ void audio_playback_handler(struct queue_event *ev)
             /* Codec is done processing track and has gone idle */
             LOGFQUEUE("playback < Q_AUDIO_CODEC_COMPLETE: %ld",
                       (long)ev->data);
+#ifdef HAVE_DECKARD
+            if (ev->data == CODEC_ERROR)
+                deckard_playback_error(skip_pending == TRACK_SKIP_NONE);
+#endif
             audio_on_codec_complete(ev->data);
             break;
 
@@ -4353,3 +4366,10 @@ void INIT_ATTR playback_init(void)
     audio_set_buffer_margin(global_settings.buffer_margin);
 #endif
 }
+
+#ifdef HAVE_DECKARD
+int deckard_playback_suspended(void)
+{
+    return ff_rw_mode || codec_seeking || filling == STATE_FILLING;
+}
+#endif

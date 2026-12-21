@@ -22,6 +22,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include "config.h"
+#ifdef HAVE_DECKARD
+#include "deckard/deckard_watch.h"
+#endif
 
 #include "system.h"
 #include "file.h"
@@ -777,6 +780,9 @@ long gui_wps_show(void)
 
         button = skin_wait_for_action(WPS, CONTEXT_WPS|ALLOW_SOFTLOCK, HZ/5);
 
+#ifdef HAVE_DECKARD
+        deckard_playback_check();
+#endif
         /* Exit if audio has stopped playing. This happens e.g. at end of
            playlist or if using the sleep timer. */
         if (!(audio_status() & AUDIO_STATUS_PLAY))

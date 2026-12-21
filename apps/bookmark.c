@@ -1358,13 +1358,9 @@ static bool track_bookmark(const char *file, const char *folder,
     return found;
 }
 
-/* Keep the selected file and current playback settings. Only the saved
- * position carries over, even if the directory order has changed. */
-int bookmark_autoload_track(char *folder, char *filename)
+bool bookmark_track_position(const char *folder, const char *filename,
+                             unsigned long *elapsed, unsigned long *offset)
 {
-    if (global_settings.autoloadbookmark == BOOKMARK_NO)
-        return BOOKMARK_DONT_RESUME;
-
     char file[MAX_PATH];
     struct resume_info resume;
     /* Recent-only saves can outlive the autocreate setting. With MRB
@@ -1373,7 +1369,23 @@ int bookmark_autoload_track(char *folder, char *filename)
                  track_bookmark(RECENT_BOOKMARK_FILE, folder, filename, &resume);
     if (!found && generate_bookmark_file_name(file, sizeof(file), folder, -1))
         found = track_bookmark(file, folder, filename, &resume);
-    if (!found)
+    if (found)
+    {
+        *elapsed = resume.resume_elapsed;
+        *offset = resume.resume_offset;
+    }
+    return found;
+}
+
+/* Keep the selected file and current playback settings. Only the saved
+ * position carries over, even if the directory order has changed. */
+int bookmark_autoload_track(char *folder, char *filename)
+{
+    if (global_settings.autoloadbookmark == BOOKMARK_NO)
+        return BOOKMARK_DONT_RESUME;
+
+    unsigned long elapsed, offset;
+    if (!bookmark_track_position(folder, filename, &elapsed, &offset))
         return BOOKMARK_DONT_RESUME;
 
     if (global_settings.autoloadbookmark == BOOKMARK_ASK)
@@ -1385,7 +1397,7 @@ int bookmark_autoload_track(char *folder, char *filename)
             return answer == YESNO_NO ? BOOKMARK_DONT_RESUME : BOOKMARK_CANCEL;
     }
 
-    return bookmark_play(folder, 0, resume.resume_elapsed, resume.resume_offset,
+    return bookmark_play(folder, 0, elapsed, offset,
                          0, filename) ? BOOKMARK_DO_RESUME : BOOKMARK_CANCEL;
 }
 #endif
