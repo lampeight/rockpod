@@ -2157,7 +2157,8 @@ static int audio_load_track(void)
         }
         logf("Open failed %s", path);
 #ifdef HAVE_DECKARD
-        deckard_playback_error(playlist_peek_offset == 0);
+        deckard_playback_error(playlist_peek_offset == 0 ?
+            playlist_get_display_index() : 0);
 #endif
 
         /* only skip if failed track has a successor in playlist */
@@ -2440,7 +2441,8 @@ audio_finish_load_track_exit:
     if (trackstat < LOAD_TRACK_OK)
     {
 #ifdef HAVE_DECKARD
-        deckard_playback_error(playlist_peek_offset == 0);
+        deckard_playback_error(playlist_peek_offset == 0 ?
+            playlist_get_display_index() : 0);
 #endif
         playlist_skip_entry(NULL, playlist_peek_offset);
         track_list_free_info(infop);
@@ -3571,7 +3573,8 @@ void audio_playback_handler(struct queue_event *ev)
                       (long)ev->data);
 #ifdef HAVE_DECKARD
             if (ev->data == CODEC_ERROR)
-                deckard_playback_error(skip_pending == TRACK_SKIP_NONE);
+                deckard_playback_error(skip_pending == TRACK_SKIP_NONE ?
+                    playlist_get_display_index() : 0);
 #endif
             audio_on_codec_complete(ev->data);
             break;

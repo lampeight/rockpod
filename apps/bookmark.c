@@ -1328,17 +1328,17 @@ int bookmark_autoload(const char* file)
 /* Native files are newest first. A directory bookmark can belong to a
  * different episode, so compare both the folder and the complete basename. */
 static bool track_bookmark(const char *file, const char *folder,
-                           const char *filename, struct resume_info *resume)
+                           const char *filename, struct resume_info *resume,
+                           char line[MAX_BOOKMARK_SIZE])
 {
     int fd = open(file, O_RDONLY);
     if (fd < 0)
         return false;
 
-    char line[MAX_BOOKMARK_SIZE];
     char name[MAX_PATH];
     size_t len = strlen(folder);
     bool found = false;
-    while (read_line(fd, line, sizeof(line)) > 0)
+    while (read_line(fd, line, MAX_BOOKMARK_SIZE) > 0)
     {
         name[0] = '\0';
         if (!parse_bookmark(name, sizeof(name), line, resume, false) ||
@@ -1363,17 +1363,23 @@ static bool track_bookmark(const char *file, const char *folder,
 static void finish_in_file(const char *file, const char *folder,
                            const char *filename, bool recent)
 {
+    char line[MAX_BOOKMARK_SIZE];
     struct resume_info resume;
-    if (!track_bookmark(file, folder, filename, &resume) ||
+    if (!track_bookmark(file, folder, filename, &resume, line) ||
         resume.resume_elapsed == 0)
         return;
 
-    char line[MAX_BOOKMARK_SIZE];
-    int n = snprintf(line, sizeof(line), ">0;%d;0;%d;0;%d;%d;%s/;%s",
-                     resume.resume_index, resume.resume_seed,
-                     resume.repeat_mode, resume.shuffle, folder, filename);
-    if (n > 0 && (size_t)n < sizeof(line))
-        add_bookmark(file, line, recent);
+    /* Keep the exact path, optional fields and legacy layout. Both
+     * formats place elapsed at token four, counting from zero. */
+    char *offset = line + (skip_tokens(line, line[0] == '>' ? 2 : 1) - line);
+    char *elapsed = line + (skip_tokens(line, 4) - line);
+    char *offset_end = strchr(offset, ';');
+    char *elapsed_end = strchr(elapsed, ';');
+    if (!offset_end || !elapsed_end)
+        return;
+    memset(offset, '0', offset_end - offset);
+    memset(elapsed, '0', elapsed_end - elapsed);
+    add_bookmark(file, line, recent);
 }
 
 void bookmark_finish_track(const char *folder, const char *filename)
@@ -1389,13 +1395,14 @@ bool bookmark_track_position(const char *folder, const char *filename,
                              unsigned long *elapsed, unsigned long *offset)
 {
     char file[MAX_PATH];
+    char line[MAX_BOOKMARK_SIZE];
     struct resume_info resume;
     /* Recent-only saves can outlive the autocreate setting. With MRB
      * enabled every save goes there, including directory saves. */
     bool found = global_settings.usemrb &&
-                 track_bookmark(RECENT_BOOKMARK_FILE, folder, filename, &resume);
+                 track_bookmark(RECENT_BOOKMARK_FILE, folder, filename, &resume, line);
     if (!found && generate_bookmark_file_name(file, sizeof(file), folder, -1))
-        found = track_bookmark(file, folder, filename, &resume);
+        found = track_bookmark(file, folder, filename, &resume, line);
     if (found)
     {
         *elapsed = resume.resume_elapsed;
